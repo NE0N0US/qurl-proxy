@@ -164,7 +164,9 @@ function send(command?: 'repeat') {
 		hasQurlProxy = !!req.options.qurlProxy.server.value && !req.options.qurlProxy.server.disable,
 		hasQurlProxyBody = hasQurlProxy && req.options.qurlProxy.body.type !== ReqBodyType.NONE,
 		method = hasQurlProxy ? (req.options.qurlProxy.method || req.method) : req.method
-	if (['GET', 'OPTIONS'].includes(method) && (hasBody || hasQurlProxyBody))
+	if (['GET', 'HEAD'].includes(req.method) && hasBody)
+		notify(req.method + ' request cannot have a body')
+	else if (['GET', 'HEAD'].includes(method) && (hasBody || hasQurlProxyBody))
 		notify(method + ' request cannot have a body')
 	else {
 		req.fetchRepeat = command === 'repeat'

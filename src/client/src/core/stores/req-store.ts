@@ -2,6 +2,16 @@ import {computed, ref, watch} from 'vue'
 import {createSharedComposable, syncRef} from '@vueuse/core'
 import {Req, ReqService} from '@'
 
+function cloneValue<T>(value: T): T {
+	if (value === null || typeof value !== 'object' || value instanceof File)
+		return value
+	if (Array.isArray(value))
+		return value.map(cloneValue) as T
+	return Object.fromEntries(
+		Object.entries(value).map(([key, val]) => [key, cloneValue(val)])
+	) as T
+}
+
 export const useReqStore = createSharedComposable(() => {
 	const
 		req$ = ref(new Req()),
@@ -76,13 +86,16 @@ export const useReqStore = createSharedComposable(() => {
 					reqs = reqs$.value,
 					req = Object.assign(
 						new Req(),
-						JSON.parse(JSON.stringify(req$.value)),
-						{
-							id: Math.max(-1, ...reqs.map(({id}) => id)) + 1,
+						cloneValue(Object.assign({}, req$.value, {
 							_state: 'idle',
 							_abort: null,
+							fetchRepeat: false,
+							fetchStats: null,
 							result: null,
-						} as Req
+						} as Partial<Req>)),
+						{
+							id: Math.max(-1, ...reqs.map(({id}) => id)) + 1,
+						}
 					)
 				reqs.splice(reqs.indexOf(req$.value) + 1, 0, req)
 				store.open(req)

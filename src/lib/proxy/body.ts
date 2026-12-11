@@ -2,7 +2,7 @@ import zlib from 'node:zlib'
 import stream from 'node:stream'
 
 import {Body, Bytes} from '../types.ts'
-import {atobStream, btoaStream, getAbortError} from '../utils.ts'
+import {atobStream, btoaStream, getAbortError, sleep} from '../utils.ts'
 import {AcceptEncodingHeader} from '../http.ts'
 
 // #region - data
@@ -54,28 +54,6 @@ export function throttleBody(body: Body, kbps: number, options: Partial<{
 	let
 		chunk: Bytes | undefined,
 		offset = 0
-	function sleep() {
-		return new Promise<void>((resolve, reject) => {
-			const timer = setTimeout(() => {
-				cleanup()
-				resolve()
-			}, tick)
-			function cleanup() {
-				clearTimeout(timer)
-				options.signal?.removeEventListener('abort', abort)
-			}
-			function abort() {
-				cleanup()
-				reject(options.signal?.reason ?? getAbortError())
-			}
-			if (options.signal) {
-				if (options.signal.aborted)
-					abort()
-				else
-					options.signal.addEventListener('abort', abort, {once: true})
-			}
-		})
-	}
 	return new ReadableStream<Bytes>({
 		async pull(controller) {
 			try {
@@ -97,7 +75,7 @@ export function throttleBody(body: Body, kbps: number, options: Partial<{
 					offset += size
 					remaining -= size
 				}
-				await sleep()
+				await sleep(tick, options.signal)
 			}
 			catch (reason) {
 				await reader.cancel(reason).catch(() => {})
@@ -108,6 +86,28 @@ export function throttleBody(body: Body, kbps: number, options: Partial<{
 			await reader.cancel(reason)
 		},
 	})
+}
+
+/** pipe web stream through Node transform with abort support @byLlm */
+function pipeTransform(
+	body: ReadableStream<Bytes>, transform: stream.Transform, signal?: AbortSignal
+): ReadableStream<Bytes> {
+	const
+		source = stream.Readable.fromWeb(body as any),
+		abort = () => {
+			const reason = signal?.reason ?? getAbortError()
+			source.destroy(reason)
+			transform.destroy(reason)
+		}
+	stream.pipeline(source, transform, () => {
+		signal?.removeEventListener('abort', abort)
+	})
+	const web = stream.Readable.toWeb(transform) as any
+	if (signal?.aborted)
+		abort()
+	else
+		signal?.addEventListener('abort', abort, {once: true})
+	return web
 }
 
 /** compress */
@@ -131,15 +131,7 @@ export function encodeBody(body: Body, encoding: string, signal?: AbortSignal): 
 			}})
 			break
 	}
-	function abort() {
-		transform?.destroy(signal?.reason ?? getAbortError())
-	}
-	if (signal?.aborted)
-		abort()
-	signal?.addEventListener('abort', abort, {once: true})
-	return transform ? stream.Readable.toWeb(
-		stream.Readable.fromWeb(body as any).pipe(transform)
-	) as any : body
+	return transform ? pipeTransform(body, transform, signal) : body
 }
 
 /** apply `resbody` param */
@@ -157,15 +149,7 @@ export function transformBody(body: Body, transform: string | undefined, signal?
 			return body
 		const transformStream = fn === ResBodyParam.ATOB
 			? atobStream() : btoaStream()
-		function abort() {
-			transformStream?.destroy(signal?.reason ?? getAbortError())
-		}
-		if (signal?.aborted)
-			abort()
-		signal?.addEventListener('abort', abort, {once: true})
-		return stream.Readable.toWeb(
-			stream.Readable.fromWeb(body as any).pipe(transformStream)
-		) as any
+		return pipeTransform(body, transformStream, signal)
 	}
 	return body
 }

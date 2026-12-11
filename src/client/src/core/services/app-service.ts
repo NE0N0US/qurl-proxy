@@ -2,7 +2,7 @@ export class AppService {
 	/** `formatNumber` + B..TiB */
 	static formatDataSize(bytes: number, fractionDigits = 1) {
 		const
-			power = Math.floor(Math.min(Math.log2(bytes) / 10, 4)),
+			power = bytes > 0 ? Math.max(0, Math.floor(Math.min(Math.log2(bytes) / 10, 4))) : 0,
 			number = bytes / (1024 ** power)
 		return AppService.formatNumber(number, fractionDigits)
 			+ '\xA0' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][power]

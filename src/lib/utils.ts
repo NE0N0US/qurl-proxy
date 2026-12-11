@@ -7,6 +7,8 @@ import {StringRecord} from './types.ts'
 
 const fileTextCache: Record<string, string> = {}
 
+export const MAX_TIMEOUT = 2 ** 31 - 1
+
 // #region - functions
 
 export function fileText(filename: string, cache = true) {
@@ -99,6 +101,22 @@ export function getAbortError(message = 'Aborted') {
 export function checkAbortSignal(signal?: AbortSignal, message?: string) {
 	if (signal?.aborted)
 		throw signal.reason ?? getAbortError(message)
+}
+
+export function sleep(ms: number, signal?: AbortSignal) {
+	return new Promise<void>((resolve, reject) => {
+		if (signal?.aborted)
+			return reject(signal.reason ?? getAbortError())
+		const timer = setTimeout(() => {
+			signal?.removeEventListener('abort', abort)
+			resolve()
+		}, Math.min(Math.max(0, ms), MAX_TIMEOUT))
+		function abort() {
+			clearTimeout(timer)
+			reject(signal?.reason ?? getAbortError())
+		}
+		signal?.addEventListener('abort', abort, {once: true})
+	})
 }
 
 /** decode Base64 @byLlm */

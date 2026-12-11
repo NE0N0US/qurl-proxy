@@ -1,6 +1,6 @@
 import {StringRecord} from '../types.ts'
 import {isArray, isRecord, tryParse} from '../utils.ts'
-import {AcceptEncodingHeader, Header, AC_ALLOW_ORIGIN_DEFAULT, AC_EXPOSE_HEADERS_SAFELIST, TRANSFER_ENCODING_CHUNKED, deleteHeadersWildcard, formatHttpHeader} from '../http.ts'
+import {AcceptEncodingHeader, Header, AC_ALLOW_ORIGIN_DEFAULT, AC_EXPOSE_HEADERS_SAFELIST, HTTP_STATUS_NULL_BODY, TRANSFER_ENCODING_CHUNKED, deleteHeadersWildcard, formatHttpHeader} from '../http.ts'
 
 import {SearchParam} from './params.ts'
 import {ResBodyParam} from './body.ts'
@@ -65,33 +65,32 @@ export function processReqHeaders(headers: Headers, params: URLSearchParams) {
 /** `Connection` is deleted along with headers listed in it, body is chunked and length is unknown */
 export function processResHeaders(
 	headers: Headers, params: URLSearchParams, contentEncoding: string,
-	proxyResponses: string | undefined, reqHeaders: Headers
+	proxyResponses: string | undefined, reqHeaders: Headers, status?: number, nullBody = false
 ) {
 	const
 		skipDefaults = params.get(SearchParam.SKIP_DEFAULTS) !== null,
-		originalHeaders = new Headers(headers)
+		originalHeaders = new Headers(headers),
+		resBodyParam = params.get(SearchParam.RES_BODY)?.toLowerCase() as ResBodyParam,
+		isNullBody = nullBody || (status !== undefined && HTTP_STATUS_NULL_BODY.includes(status))
 	let setContentEncoding = false
 	// safety behavior
 	if (headers.get(Header.CONTENT_ENCODING)) {
 		headers.delete(Header.CONTENT_ENCODING)
 		headers.delete(Header.CONTENT_LENGTH)
 	}
-	if (contentEncoding !== AcceptEncodingHeader.IDENTITY) {
+	if (contentEncoding !== AcceptEncodingHeader.IDENTITY
+		&& resBodyParam !== ResBodyParam.NULL && !isNullBody
+	) {
 		setContentEncoding = true
 		headers.delete(Header.CONTENT_LENGTH)
 	}
-	if ([ResBodyParam.NULL, ResBodyParam.ATOB, ResBodyParam.BTOA]
-		.includes(params.get(SearchParam.RES_BODY)?.toLowerCase() as ResBodyParam)
-	)
+	if (isNullBody || [ResBodyParam.NULL, ResBodyParam.ATOB, ResBodyParam.BTOA].includes(resBodyParam))
 		headers.delete(Header.CONTENT_LENGTH)
 	// rename headers
-	if (params.get(SearchParam.REN_RES_HEADERS) !== null) {
+	if (params.get(SearchParam.REN_RES_HEADERS) !== null)
 		headers = new Headers([...originalHeaders.entries()]
 			.map(([name, value]) => [Header.X_ORIGINAL_PREFIX + name, value])
 		)
-		originalHeaders.getSetCookie().slice(1)
-			.forEach(value => headers.append(Header.X_ORIGINAL_PREFIX + Header.SET_COOKIE, value))
-	}
 	// multiple urls data
 	if (proxyResponses !== undefined)
 		headers.set(Header.X_PROXY_RESPONSES, proxyResponses)

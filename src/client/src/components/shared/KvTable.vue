@@ -56,7 +56,7 @@
 						icon="mdi-text-box-edit-outline"
 						:disable="!!pagination$.filter?.query"
 						flat round color="text" :ripple="ripple$"
-						@click.passive="textMode$ = true"
+						@click.passive="openText()"
 					>
 						<q-tooltip
 							v-if="!pagination$.filter?.query"
@@ -82,7 +82,7 @@
 				<template v-else-if="props.col.name !== 'actions'">
 					<file-input-field
 						v-if="multipartForm && props.col.name === 'value' && Array.isArray(props.row.value)"
-						:ref="input => storeInput(props.col.name, props.rowIndex, input)"
+						:ref="input => storeInput(props.col.name, props.row, input)"
 						v-model="props.row.value"
 						:readonly="readonly"
 					>
@@ -92,7 +92,7 @@
 						v-else
 						class="shadow-text-always"
 						spellcheck="false" autocomplete="off"
-						:ref="input => storeInput(props.col.name, props.rowIndex, input)"
+						:ref="input => storeInput(props.col.name, props.row, input)"
 						:shadow-text="props.row[props.col.name] ? ' ' : props.col.label"
 						v-model="props.row[props.col.name]"
 						:disable="!readonly && props.row === ghostRow && !!pagination$.filter?.query"
@@ -107,7 +107,7 @@
 						:icon="Array.isArray(props.row.value) ? 'mdi-paperclip-remove' : 'mdi-paperclip'"
 						:disable="readonly || props.row === ghostRow && !!pagination$.filter?.query"
 						flat round color="text" :ripple="ripple$"
-						@click.passive="switchValueInput(props.rowIndex)"
+						@click.passive="switchValueInput(props.row)"
 					>
 						<q-tooltip
 							v-if="!(readonly || props.row === ghostRow && !!pagination$.filter?.query)"
@@ -121,7 +121,7 @@
 						:icon="props.row !== ghostRow ? 'mdi-trash-can-outline' : 'mdi-plus'"
 						:disable="readonly || props.row === ghostRow && !!pagination$.filter?.query"
 						flat round color="text" :ripple="ripple$"
-						@click.passive="props.row !== ghostRow ? rows$.splice(props.rowIndex, 1) : addRow()"
+						@click.passive="props.row !== ghostRow ? removeRow(props.row) : addRow()"
 					>
 						<q-tooltip
 							v-if="!(readonly || props.row === ghostRow && !!pagination$.filter?.query)"
@@ -227,7 +227,7 @@
 </style>
 
 <script setup lang="ts">
-import {computed, nextTick, onMounted, ref, shallowRef, watch} from 'vue'
+import {computed, nextTick, onMounted, ref, shallowRef, toRaw, watch} from 'vue'
 import {debounce, type QResizeObserver, type QTable} from 'quasar'
 import {syncRef, useFocusWithin} from '@vueuse/core'
 import fuzzysort from 'fuzzysort'
@@ -240,7 +240,7 @@ const
 
 	{focused: tableFocused$} = useFocusWithin(computed(() => table$.value?.$el)),
 
-	inputs: Record<string, any> = {},
+	inputs = new WeakMap<object, Record<string, any>>(),
 
 	resize$ = shallowRef<QResizeObserver>(),
 
@@ -292,11 +292,12 @@ const
 	watcherDeepModel = watch(rows$, (value, oldValue) => {
 		if (value === oldValue)
 			rows$.value = [...rows$.value]
-		updateText()
+		if ($props.readonly && textMode$.value)
+			updateText()
 	}, {deep: true}),
 
-	watcherTextMode = watch(textMode$, (value, oldValue) => {
-		if (value !== oldValue)
+	watcherTextMode = watch(textMode$, value => {
+		if ($props.readonly && value)
 			updateText()
 	}, {immediate: true}),
 
@@ -346,11 +347,15 @@ onMounted(() => {
 		pagination.page = 1
 })
 
+function openText() {
+	updateText()
+	textMode$.value = true
+}
+
 function updateText() {
-	if (textMode$.value)
-		text$.value = rows$.value.map(({disable, key, value}) =>
-			`${disable ? '//' : ''}${key || '<name>'}${value ? '\n' : ''}${value}`
-		).join('\n\n')
+	text$.value = rows$.value.map(({disable, key, value}) =>
+		`${disable ? '//' : ''}${key || '<name>'}${value ? '\n' : ''}${value}`
+	).join('\n\n')
 }
 
 function saveText(cancel = false) {
@@ -403,25 +408,39 @@ function keyNav(event: KeyboardEvent) {
 	}
 }
 
-function storeInput(column: string, row: number, input: any) {
-	inputs[`input-${column}-${row}`] = input
+function storeInput(column: string, row: object, input: any) {
+	const raw = toRaw(row)
+	let rowInputs = inputs.get(raw)
+	if (!rowInputs)
+		inputs.set(raw, rowInputs = {})
+	rowInputs[column] = input
 }
 
-async function focusInput(column: string, row: number) {
+async function focusInput(column: string, row: object) {
 	await nextTick()
-	const input = inputs[`input-${column}-${row}`]
+	const input = inputs.get(toRaw(row))?.[column]
 	input?.focus()
 	input?.select?.()
 }
 
-async function switchValueInput(row: number) {
-	const kv = rows$.value[row] ?? ghostRow
-	kv.value = Array.isArray(kv.value) ? '' : []
+function switchValueInput(row: ReqKV | ReqKV<string | File[]> | typeof ghostRow) {
+	if (row === ghostRow)
+		row = addRow({value: []})
+	else
+		row.value = (Array.isArray(row.value) ? '' : []) as any
 	focusInput('value', row)
 }
 
 function addRow(value?: Partial<ReqKV | ReqKV<string | File[]>>) {
-	rows$.value.push({disable: false, key: '', value: '' as any, ...value})
+	const row = {disable: false, key: '', value: '' as any, ...value}
+	rows$.value.push(row)
+	return row
+}
+
+function removeRow(row: ReqKV | ReqKV<string | File[]>) {
+	const index = rows$.value.indexOf(row as any)
+	if (index >= 0)
+		rows$.value.splice(index, 1)
 }
 
 const filterDebounced = debounce((filter: NonNullable<typeof pagination$['value']['filter']>) => {

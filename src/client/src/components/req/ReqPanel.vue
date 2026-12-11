@@ -7,7 +7,7 @@
 			:disable="req$.fetching || req$.params.textMode"
 			:offset-x="4"
 			v-model="req$.method"
-			@blur="req$.method = 'GET'"
+			@blur="req$.method ||= 'GET'"
 			@enter="urlInput$?.focus()"
 		/>
 		<q-separator vertical/>

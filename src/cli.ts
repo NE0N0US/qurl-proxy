@@ -13,7 +13,10 @@ import {ENDPOINT_PROXY, ENDPOINT_PROXY_DEBUG, type ProxyConfig, createProxy, pro
 
 const {console} = globalThis
 // mute dependencies
-globalThis.console = {log(){}, error(){}} as any
+globalThis.console = new Proxy(console, {
+	get: (target, prop) => typeof target[prop as keyof Console] === 'function'
+		? () => {} : target[prop as keyof Console],
+})
 
 // #endregion
 
@@ -176,22 +179,32 @@ function cliHelp() {
 }
 
 function main() {
+	let parsedConfig: ReturnType<typeof cliConfig>
 	try {
-		const {port, hostname, ...config} = cliConfig()
-		try {
-			serve(config, port, hostname)
-			console.log(`Listening at http://${hostname ?? HOSTNAME_DEFAULT}:${port ?? PORT_DEFAULT}`)
-			if (!hostname || hostname === HOSTNAME_DEFAULT)
-				console.log('Available at:' + ['localhost', ...listIp4()].map(hostname =>
-					`\n  http://${hostname}:${port ?? PORT_DEFAULT}`
-				).join(''))
-		}
-		catch (error) {
-			console.error(error)
-		}
+		parsedConfig = cliConfig()
 	}
 	catch {
 		console.log(cliHelp())
+		return
+	}
+	const {port, hostname, ...config} = parsedConfig
+	try {
+		serve(config, port, hostname)
+			.once('listening', () => {
+				console.log(`Listening at http://${hostname ?? HOSTNAME_DEFAULT}:${port ?? PORT_DEFAULT}`)
+				if (!hostname || hostname === HOSTNAME_DEFAULT)
+					console.log('Available at:' + ['localhost', ...listIp4()].map(hostname =>
+						`\n  http://${hostname}:${port ?? PORT_DEFAULT}`
+					).join(''))
+			})
+			.once('error', error => {
+				console.error(error)
+				process.exitCode = 1
+			})
+	}
+	catch (error) {
+		console.error(error)
+		process.exitCode = 1
 	}
 }
 

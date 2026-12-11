@@ -104,12 +104,22 @@ export enum HttpMethod {
 /** only utilized */
 export enum HttpStatus {
 	OK = 200,
+	NO_CONTENT = 204,
+	RESET_CONTENT = 205,
+	NOT_MODIFIED = 304,
 	BAD_REQUEST = 400,
 	UNAUTHORIZED = 401,
 	FORBIDDEN = 403,
 	INTERNAL_SERVER_ERROR = 500,
 	LOOP_DETECTED = 508,
+	MAX = 599,
 }
+
+export const HTTP_STATUS_NULL_BODY = Object.freeze([
+	HttpStatus.NO_CONTENT,
+	HttpStatus.RESET_CONTENT,
+	HttpStatus.NOT_MODIFIED,
+])
 
 // #endregion
 
@@ -137,13 +147,16 @@ export function resolveAcceptHeader(
 		items = value
 			?.split(/\s*,\s*/g)
 			.map(item => {
-				const [value, weight] = item.split(/\s*;\s*q\s*=\s*/i)
-				return {value, weight: +(weight ?? 1)}
+				const [rawValue, weight] = item.trim().split(/\s*;\s*q\s*=\s*/i)
+				return {
+					value: rawValue.split(';')[0].trim().toLowerCase(),
+					weight: +(weight ?? 1),
+				}
 			})
 			.filter(({value, weight}) =>
 				allow.includes(value) &&
 					Number.isFinite(weight) &&
-					weight >= 0 && weight <= 1
+					weight > 0 && weight <= 1
 			) ?? [],
 		maxWeight = Math.max(...items.map(({weight}) => weight))
 	return items.find(({weight}) => weight === maxWeight)?.value ?? fallback

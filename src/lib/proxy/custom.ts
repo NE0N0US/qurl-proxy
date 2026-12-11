@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 
 import {Body, Bytes} from '../types.ts'
 import {checkAbortSignal} from '../utils.ts'
-import {Header, streamify} from '../http.ts'
+import {Header, HTTP_STATUS_NULL_BODY, streamify} from '../http.ts'
 import {runSandboxed} from '../sandbox.ts'
 
 import {SearchParam} from './params.ts'
@@ -101,9 +101,12 @@ export async function processCustom(
 ) {
 	if (code === undefined)
 		return state
+	const isNullBodyStatus = HTTP_STATUS_NULL_BODY.includes(state.status)
+	if (isNullBodyStatus)
+		res.body?.cancel().catch(() => {})
 	const result = await runCustom(
 		req,
-		new Response(res.body, state),
+		new Response(isNullBodyStatus ? null : res.body, state),
 		responses,
 		code,
 		timeout,
@@ -123,7 +126,7 @@ export async function processCustom(
 				req.url
 			), result)
 	}
-	if (result instanceof Response)
+	else if (result instanceof Response)
 		Object.assign(state, {
 			body: result.body,
 			headers: new Headers(result.headers),

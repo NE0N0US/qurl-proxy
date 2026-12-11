@@ -244,20 +244,8 @@ const
 			} / ${
 				AppService.formatNumber(fetchStats.length)
 			})`,
-			ttfb: `~${
-				AppService.formatNumber(ttfb.reduce((sum, value) => sum + value, 0) / ttfb.length)
-			} (${
-				AppService.formatNumber(Math.min(...ttfb))
-			}–${
-				AppService.formatNumber(Math.max(...ttfb))
-			})`,
-			download: `~${
-				AppService.formatNumber(download.reduce((sum, value) => sum + value, 0) / download.length)
-			} (${
-				AppService.formatNumber(Math.min(...download))
-			}–${
-				AppService.formatNumber(Math.max(...download))
-			})`,
+			ttfb: formatStatsRange(ttfb),
+			download: formatStatsRange(download),
 		}
 	}),
 
@@ -293,6 +281,7 @@ const
 				req = req$.value,
 				blob = req.result?.blob
 			return (req.resultBodyTab === 'hex' && blob?.size) ? resTextCached(
+				blob,
 				'hex',
 				() => resHex(blob).catch(error => {
 					console.error(error)
@@ -304,35 +293,22 @@ const
 		''
 	),
 
-	textRaw$ = computedAsync(
-		() => resTextCached(
-			'plaintext',
-			() => {
-				const blob = req$.value.result!.blob!
-				return blob.text()
-					.then(text => (blob.size && !text.length)
-						? 'Error displaying text – string exceeds browser limits'
-						: text
-					)
-					.catch(error => {
-						console.error(error)
-						return 'Error displaying text' +
-							(error instanceof RangeError ? ' – string exceeds browser limits' : '')
-					})
-			}
-		),
-		''
-	),
-
 	text$ = computedAsync(
 		() => {
 			const
 				req = req$.value,
-				textRaw = textRaw$.value
-			return (req.resultBodyTab !== 'hex' && textRaw) ? resTextCached(
-				req.resultBodyTab,
-				() => CodeService.prettify(textRaw, req.resultBodyTab).catch(() => textRaw)
-			) : ''
+				blob = req.result?.blob,
+				tab = req.resultBodyTab
+			if (!blob?.size || tab === 'preview' || tab === 'hex')
+				return ''
+			return tab === 'plaintext' ? resTextRaw(blob) : resTextCached(
+				blob,
+				tab,
+				async () => {
+					const textRaw = await resTextRaw(blob)
+					return CodeService.prettify(textRaw, tab).catch(() => textRaw)
+				}
+			)
 		},
 		''
 	),
@@ -347,6 +323,26 @@ onUnmounted(() => {
 	if (resBlobUrl)
 		URL.revokeObjectURL(resBlobUrl)
 })
+
+function formatStatsRange(values: number[]) {
+	if (!values.length)
+		return '—'
+	let sum = 0, min = Infinity, max = -Infinity
+	for (const value of values) {
+		sum += value
+		if (value < min)
+			min = value
+		if (value > max)
+			max = value
+	}
+	return `~${
+		AppService.formatNumber(sum / values.length)
+	} (${
+		AppService.formatNumber(min)
+	}–${
+		AppService.formatNumber(max)
+	})`
+}
 
 function formatResTime(ms: number) {
 	return ms < 1_000 ? (Math.ceil(ms) + '\xA0ms')
@@ -372,12 +368,26 @@ const resHex = useConcurrentWorkerFn(async (blob: Blob, bytesPerLine = 16) => {
 	return lines.join('\n')
 })
 
-async function resTextCached(cacheKey: string, compute: () => Promise<string>) {
-	const req = req$.value
-	if (!req.result?.blob || req.resultBodyTab === 'preview')
-		return ''
-	const cache = textCache.get(req.result.blob) ?? {}
-	textCache.set(req.result.blob, cache)
+async function resTextCached(blob: Blob, cacheKey: string, compute: () => Promise<string>) {
+	const cache = textCache.get(blob) ?? {}
+	textCache.set(blob, cache)
 	return cache[cacheKey] ??= await compute()
+}
+
+function resTextRaw(blob: Blob) {
+	return resTextCached(
+		blob,
+		'plaintext',
+		() => blob.text()
+			.then(text => (blob.size && !text.length)
+				? 'Error displaying text – string exceeds browser limits'
+				: text
+			)
+			.catch(error => {
+				console.error(error)
+				return 'Error displaying text' +
+					(error instanceof RangeError ? ' – string exceeds browser limits' : '')
+			})
+	)
 }
 </script>

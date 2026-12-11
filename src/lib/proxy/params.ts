@@ -1,3 +1,5 @@
+import {MAX_TIMEOUT} from '../utils.ts'
+import {HttpStatus} from '../http.ts'
 import {SearchParam} from './search-param.ts'
 import {ResBodyParam} from './body.ts'
 
@@ -10,7 +12,7 @@ export function parseParams(searchParams: URLSearchParams) {
 			[SearchParam.TIMEOUT]: timeoutParam,
 			...params
 		} = Object.fromEntries(searchParams),
-		[status, retry, retryIn, retryFactor, retryLimit, ttfb, throttle, throttleUp] = [
+		[statusRaw, retry, retryIn, retryFactor, retryLimit, ttfb, throttle, throttleUp] = [
 			SearchParam.STATUS,
 			SearchParam.RETRY,
 			SearchParam.RETRY_IN,
@@ -24,8 +26,9 @@ export function parseParams(searchParams: URLSearchParams) {
 			return ((param?.match(/^\d+$/) && Number.isSafeInteger(+param) && +param > 0))
 				? +param : 0
 		}),
+		status = (statusRaw >= HttpStatus.OK && statusRaw <= HttpStatus.MAX) ? statusRaw : 0,
 		doRunCustom = resbody?.startsWith(ResBodyParam.JAVASCRIPT),
-		timeout = Math.max(0, Number.isSafeInteger(+timeoutParam) ? +timeoutParam : 0)
+		timeout = Math.min(MAX_TIMEOUT, Math.max(0, Number.isSafeInteger(+timeoutParam) ? +timeoutParam : 0))
 	return {params, resbody, status, retry, retryIn, retryFactor,
 		retryLimit, ttfb, throttle, throttleUp, doRunCustom, timeout}
 }

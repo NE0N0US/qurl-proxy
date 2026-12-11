@@ -28,6 +28,8 @@ export class CurlService {
 		switch (req.body.type) {
 			case ReqBodyType.TEXT:
 			case ReqBodyType.FILE:
+				if (req.body.type === ReqBodyType.FILE && !req.body.value)
+					break
 				const text = req.body.type === ReqBodyType.TEXT
 					? req.body.value as string
 					: '@' + (req.body.value as File).name

@@ -322,6 +322,8 @@ function setFetching(req: Req, fetching: boolean, recursive = false) {
 								const fetchTime = performance.now()
 								fetch(request.request)
 									.then(res => {
+										if (request.request.signal.aborted)
+											return
 										const
 											resTime = performance.now(),
 											resMs = resTime - fetchTime
@@ -333,14 +335,15 @@ function setFetching(req: Req, fetching: boolean, recursive = false) {
 											resTime: performance.timeOrigin + resTime,
 											blobSize: 0,
 											blob: req.result.blob,
-											blobMs: req.result?.blobMs === undefined ? undefined
-												: req.result.blobMs - (resMs - req.result.resMs!),
+											blobMs: (req.result.blobMs === undefined || req.result.resMs === undefined)
+												? undefined
+												: req.result.blobMs - (resMs - req.result.resMs),
 										})
 										new Response(res.body?.pipeThrough(
 											new TransformStream({
 												transform(chunk, controller) {
-													if (!request.request.signal.aborted)
-														req.result!.blobSize! += chunk.byteLength
+													if (!request.request.signal.aborted && req.result)
+														req.result.blobSize! += chunk.byteLength
 													controller.enqueue(chunk)
 												},
 											})
@@ -357,16 +360,17 @@ function setFetching(req: Req, fetching: boolean, recursive = false) {
 												}
 											})
 											.catch(error => {
-												if (req._state === 'fetch') {
+												if (!request.request.signal.aborted) {
 													req._state = 'idle'
-													Object.assign(req.result!, {error})
+													req.result ??= {}
+													Object.assign(req.result, {error})
 													if (req.fetchRepeat)
 														setFetching(req, fetching, true)
 												}
 											})
 									})
 									.catch(error => {
-										if (req._state === 'fetch') {
+										if (!request.request.signal.aborted) {
 											req._state = 'idle'
 											req.result = {error}
 											if (req.fetchRepeat)

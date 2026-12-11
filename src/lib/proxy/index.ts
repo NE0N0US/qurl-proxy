@@ -1,8 +1,8 @@
 import undici from 'undici'
 
 import {ProxyConfig} from '../types.ts'
-import {checkAbortSignal} from '../utils.ts'
-import {AcceptEncodingHeader, Header, HttpMethod, HttpStatus, ACCEPT_ENCODING_HEADER_ALL, resolveAcceptHeader, resolveUrl, streamify} from '../http.ts'
+import {MAX_TIMEOUT, checkAbortSignal, sleep} from '../utils.ts'
+import {AcceptEncodingHeader, Header, HttpMethod, HttpStatus, ACCEPT_ENCODING_HEADER_ALL, HTTP_STATUS_NULL_BODY, resolveAcceptHeader, resolveUrl, streamify} from '../http.ts'
 
 import {proxyDebugResponse, configWithFallbacks} from './config.ts'
 import {SearchParam, parseParams} from './params.ts'
@@ -68,10 +68,7 @@ export function createProxy(
 					}
 				))
 				// @ts-expect-error: https://undici.nodejs.org/api/Fetch#fetchinput-init
-				return fetch(request, {dispatcher}).then(res => {
-					requestAborters.splice(index, 1)
-					return res
-				})
+				return fetch(request, {dispatcher})
 			}),
 			responsesPromise = Promise.allSettled(responsePromises)
 		// get response(s)
@@ -81,8 +78,13 @@ export function createProxy(
 			resIndex: number | undefined
 		if (params.get(SearchParam.FASTEST) === null) {
 			responses = await responsesPromise
-			if (responses[0].status === 'rejected')
+			if (responses[0].status === 'rejected') {
+				responses.slice(1).forEach(result => {
+					if (result.status === 'fulfilled')
+						result.value.body?.cancel().catch(() => {})
+				})
 				throw responses[0].reason
+			}
 			else
 				res = responses[0].value
 			responses.shift()
@@ -91,7 +93,16 @@ export function createProxy(
 			[res, resIndex] = await Promise.any(responsePromises.map((promise, resIndex) =>
 				promise.then(res => [res, resIndex]) as Promise<[Response, number]>
 			))
-			requestAborters.forEach(aborter => aborter.abort())
+			requestAborters.forEach((aborter, index) => {
+				if (index !== resIndex)
+					aborter.abort()
+			})
+			responsePromises.forEach((promise, index) => {
+				if (index !== resIndex)
+					promise
+						.then(res => res.body?.cancel().catch(() => {}))
+						.catch(() => {})
+			})
 		}
 		return {res, resIndex, responses}
 	}
@@ -111,7 +122,7 @@ export function createProxy(
 			return await helpResponse(req, config, HttpStatus.LOOP_DETECTED,
 				`Proxy recursion limit of ${config.proxyRecursionMax} exceeded`
 			)
-		if (config.apiKeys?.length) {
+		if (!depth && config.apiKeys?.length) {
 			const key = searchParams.get(SearchParam.KEY)
 			if (!key)
 				return await helpResponse(req, config, HttpStatus.UNAUTHORIZED, '401 Unauthorized')
@@ -124,21 +135,24 @@ export function createProxy(
 			// modify request
 			const
 				method = (params[SearchParam.METHOD] || req.method).toUpperCase(),
+				isNoBodyMethod = [HttpMethod.GET, HttpMethod.HEAD].includes(method as HttpMethod),
+				effectiveTimeout = timeout ? Math.min(timeout, config.globalTimeout, MAX_TIMEOUT) : 0,
 				signal = AbortSignal.any([
 					req.signal,
-					...timeout ? [AbortSignal.timeout(timeout)] : [],
+					...effectiveTimeout ? [AbortSignal.timeout(effectiveTimeout)] : [],
 				]),
 				headers = new Headers(req.headers),
-				newReq = new Request(req, {
+				newReq = new Request(isNoBodyMethod ? req.url : req, {
 					method,
-					body: ([HttpMethod.GET, HttpMethod.HEAD].includes(method as HttpMethod)
-						? undefined : streamify(params[SearchParam.BODY]))
-						?? throttleBody(
-							(retry > attempt ? req.clone() : req).body,
-							throttleUp || throttle,
-							{signal}
-						),
-					headers: processReqHeaders(req.headers, searchParams),
+					body: isNoBodyMethod
+						? null
+						: streamify(params[SearchParam.BODY])
+							?? throttleBody(
+								(retry > attempt ? req.clone() : req).body,
+								throttleUp || throttle,
+								{signal}
+							),
+					headers: processReqHeaders(new Headers(req.headers), searchParams),
 					signal,
 					// @ts-expect-error: https://undici.nodejs.org/api/Fetch#fetchinput-init
 					duplex: 'half',
@@ -158,24 +172,44 @@ export function createProxy(
 					? parseRecursionHeader(res.value.headers) : 0
 				)
 			)
-			if (recursion > config.proxyRecursionMax)
+			if (recursion > config.proxyRecursionMax) {
+				res.body?.cancel().catch(() => {})
+				responses.forEach(result => {
+					if (result.status === 'fulfilled')
+						result.value.body?.cancel().catch(() => {})
+				})
 				return await helpResponse(req, config, HttpStatus.LOOP_DETECTED,
 					`Proxy recursion limit of ${config.proxyRecursionMax} exceeded`
 				)
+			}
+			if (!doRunCustom)
+				responses.forEach(result => {
+					if (result.status === 'fulfilled')
+						result.value.body?.cancel().catch(() => {})
+				})
 			// modify response
 			const
-				acceptEncoding = resolveAcceptHeader(headers.get(Header.ACCEPT_ENCODING),
-					ACCEPT_ENCODING_HEADER_ALL, AcceptEncodingHeader.ANY),
-				contentEncoding = acceptEncoding === AcceptEncodingHeader.ANY
-					? AcceptEncodingHeader.DEFAULT : acceptEncoding,
+				resStatus = status || res.status,
+				isResNullBody = !res.body || HTTP_STATUS_NULL_BODY.includes(resStatus)
+					|| resbody?.toLowerCase() === ResBodyParam.NULL,
+				rawAcceptEncoding = headers.get(Header.ACCEPT_ENCODING),
+				acceptEncoding = resolveAcceptHeader(
+					rawAcceptEncoding,
+					ACCEPT_ENCODING_HEADER_ALL,
+					rawAcceptEncoding ? AcceptEncodingHeader.IDENTITY : AcceptEncodingHeader.ANY
+				),
+				contentEncoding = isResNullBody
+					? AcceptEncodingHeader.IDENTITY
+					: acceptEncoding === AcceptEncodingHeader.ANY
+						? AcceptEncodingHeader.DEFAULT : acceptEncoding,
 				proxyResponses = resIndex !== undefined ? resIndex?.toString() :
 					responses.length ? responses.map(result =>
 						result.status === 'fulfilled' ? result.value.status : null
 					).join(',') : undefined,
 				stateBeforeCustom = {
 					body: doRunCustom ? res.clone().body : res.body,
-					headers: processResHeaders(resHeaders, searchParams, contentEncoding, proxyResponses, headers),
-					status: status || res.status,
+					headers: processResHeaders(resHeaders, searchParams, contentEncoding, proxyResponses, headers, resStatus),
+					status: resStatus,
 					statusText: res.statusText,
 				},
 				{request, body: newResBody, ...newResInit} = await processCustom(
@@ -187,19 +221,40 @@ export function createProxy(
 					config.runCustomMs, config.runCustomBytes, config.runCustomUnsafe,
 					error => console.error?.(consolePrefix + 'error:', error)
 				)
-			;(request ? request.headers : newResInit.headers as Headers)
-				.set(Header.X_PROXY_RECURSION, (recursion + 1)?.toString())
 			// delay response
 			if (Date.now() - now < ttfb)
-				await new Promise(resolve => setTimeout(resolve,
-					Math.max(0, ttfb - (Date.now() - now))
-				))
+				await sleep(ttfb - (Date.now() - now), signal)
 			// pipe response
-			return request ? await proxy(request, consoleCounter, depth + 1, 0) : new Response(
+			if (request || newResBody !== stateBeforeCustom.body)
+				stateBeforeCustom.body?.cancel().catch(() => {})
+			if (request) {
+				request.headers.set(Header.X_PROXY_RECURSION, (recursion + 1)?.toString())
+				return await proxy(
+					new Request(request, {
+						signal: AbortSignal.any([req.signal, request.signal]),
+					}),
+					consoleCounter, depth + 1, 0
+				)
+			}
+			const
+				isNullBodyStatus = HTTP_STATUS_NULL_BODY.includes(newResInit.status),
+				transformedBody = isNullBodyStatus ? null : transformBody(newResBody, resbody, req.signal)
+			if (!transformedBody && newResBody)
+				newResBody.cancel().catch(() => {})
+			if (!transformedBody && stateBeforeCustom.headers === newResInit.headers
+				&& contentEncoding !== AcceptEncodingHeader.IDENTITY
+			)
+				newResInit.headers = processResHeaders(
+					new Headers(res.headers), searchParams, AcceptEncodingHeader.IDENTITY,
+					proxyResponses, headers, newResInit.status, true
+				)
+			;(newResInit.headers as Headers)
+				.set(Header.X_PROXY_RECURSION, (recursion + 1)?.toString())
+			return new Response(
 				trackBody(
 					throttleBody(
 						encodeBody(
-							transformBody(newResBody, resbody, req.signal),
+							transformedBody,
 							stateBeforeCustom.headers === newResInit.headers
 								? contentEncoding : AcceptEncodingHeader.IDENTITY,
 							req.signal
@@ -213,12 +268,13 @@ export function createProxy(
 		}
 		catch (error) {
 			console.error?.(consolePrefix + 'error:', error)
+			checkAbortSignal(req.signal)
 			// retry in
 			if (retry > attempt && retryIn)
-				await new Promise(resolve => setTimeout(
-					resolve,
-					Math.min(retryIn * ((retryFactor || 1) ** attempt), retryLimit || Infinity)
-				))
+				await sleep(
+					Math.min(retryIn * ((retryFactor || 1) ** attempt), retryLimit || Infinity),
+					req.signal
+				)
 			checkAbortSignal(req.signal)
 			return retry > attempt
 				? await proxy(req, consoleCounter, depth, attempt + 1)

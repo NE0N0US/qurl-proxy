@@ -8,11 +8,18 @@ async function getSwRegistration(swContainer: ServiceWorkerContainer, scriptUrl:
 		const
 			registration = await swContainer.register(scriptUrl, {scope}),
 			worker = registration.active ?? registration.waiting ?? registration.installing
-		if (worker?.state !== 'activated')
-			await new Promise<void>(resolve => worker?.addEventListener('statechange', () => {
+		if (!worker || worker.state === 'redundant')
+			return registration
+		if (worker.state !== 'activated') {
+			const activated = await new Promise<boolean>(resolve => worker.addEventListener('statechange', () => {
 				if (worker.state === 'activated')
-					resolve()
+					resolve(true)
+				else if (worker.state === 'redundant')
+					resolve(false)
 			}))
+			if (!activated)
+				return registration
+		}
 		// enable
 		location.reload()
 		await new Promise(() => {})

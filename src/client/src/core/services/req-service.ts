@@ -98,7 +98,7 @@ export class ReqService {
 	static #deserializeBody(obj: any) {
 		switch (obj.bodyType) {
 			case ReqBodyType.FILE:
-				return new File([], obj.body)
+				return obj.body ? new File([], obj.body) : null
 			case ReqBodyType.FORM_MULTIPART:
 				return (obj.body as ReqKV<string | string[], string>[])
 					.map(row => ({
@@ -130,7 +130,7 @@ export class ReqService {
 	static #serializeBody(req: Req) {
 		switch (req.body.type) {
 			case ReqBodyType.FILE:
-				return (req.body.value as File).name
+				return (req.body.value as null | File)?.name
 			case ReqBodyType.FORM_MULTIPART:
 				return (req.body.value as ReqKV<string | File[], string>[])
 					.map(row => ({
